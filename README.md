@@ -65,23 +65,17 @@ Workers are created with `pthread_create()` and joined with `pthread_join()` in
 
 ## Message format (scanner -> indexer)
 
-For every file it reads, the scanner writes a tab-separated
-`FILE  path  size  hash` record to stdout. The size is in bytes and the
-hash is 64-bit FNV-1a in hexadecimal. Scan counts and timing go to stderr.
-Paths can contain spaces. The record format reserves tabs and line breaks.
-Each record is printed while holding `output_lock`, so records from different
-threads never interleave.
+For each file, the scanner prints `FILE`, the path, the size in bytes and the 64-bit FNV-1a hash (16 hex digits) to stdout. Spaces in the path are fine. Tabs and line breaks won't work since a tab starts the next field and a new line starts the next file.
+
+We use `output_lock` so two threads can't print over each other. We send warnings and the summary to stderr so the indexer only gets the file info through the pipe.
 
 ## Index format and query
 
-The indexer opens the file in each record and groups paths by word. It
-lowercases ASCII letters and splits words at characters other than letters
-or digits. The index rows are tab-separated `word  count  path1  path2 ...`.
-Words and paths are sorted, and each path appears once per word, so the index
-is identical no matter how many scanner threads were used.
+The indexer opens each file and keeps track of which words are in it. It lowercases A-Z and splits on anything besides ASCII letters and digits. If a file is gone or can't be read, it prints a warning and moves on. If the scanner sends a bad line, the indexer gives the line number and exits with an error before saving.
 
-Give the query one word per argument. It prints the paths shared by every
-requested word. There is no output when no file matches.
+Each line in `index.txt` has the word, how many files it's in and their paths, all separated by tabs. If a word shows up 10 times in one file, that file still counts once. We sort the words and paths so we get the same index with 1 thread or 8.
+
+Try `./query index.txt operating systems`. The index file goes first, then the words you want. It ignores case and prints one path per line for files that have all the words. Add `zebra` to that search on the demo files and nothing prints because there are no matches.
 
 ## Duplicates
 
@@ -126,6 +120,8 @@ Beyond 4 threads there is little new hardware to use, so remaining time heads to
 - tests/make_testdata.sh builds a small folder with known answers (duplicate files and folders, a skipped .png, an unreadable file, a symlink loop)
 - tests/check_same.sh runs 1 and 8 threads and compares the FILE output, dupes.txt and summary counts; IDENTICAL on testdata and on /usr/include
 - ThreadSanitizer: 0 warnings at 8 threads. valgrind: 0 bytes in use at exit and 0 errors for the scanner
+- tests/index_query.sh checks sorting, repeated paths, spaces, punctuation, bad input, empty input, missing files and a missing index. It also checks `THREADS`, `zebra` and `operating zebra`.
+- Ran Valgrind on the indexer and on query with and without matches. All 3 runs had 0 errors and 0 bytes in use at exit.
 - tests/edge_cases.sh checks empty folders, paths with spaces, deeply nested folders, restricted directory permissions, symlink loops, missing arguments, nonexistent folders, and 20 repeated runs with 16 threads.
 - tests/index_query.sh tests the indexer and query on their own (paths with spaces,
   \r\n input, malformed records, mixed-case queries, empty input)
